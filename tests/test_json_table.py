@@ -1,7 +1,10 @@
 import unittest
 import datetime
+import types
 from decimal import Decimal
+from sqlglot import parse_one
 from pyobvector import *
+from pyobvector.json_table import JsonTableInt
 import logging
 
 logger = logging.getLogger(__name__)
@@ -1365,3 +1368,73 @@ class ObVecJsonTableTest(unittest.TestCase):
             "SELECT * FROM `test_dml_with_row_count`",
         )
         self.assertEqual(get_all_rows(res), [])
+
+
+class _FakeInsertSession:
+    def __init__(self, commit_exc=None, close_exc=None):
+        self.commit_exc = commit_exc
+        self.close_exc = close_exc
+        self.committed = False
+        self.closed = False
+
+    def execute(self, stmt):
+        pass
+
+    def add(self, obj):
+        pass
+
+    def commit(self):
+        if self.commit_exc is not None:
+            raise self.commit_exc
+        self.committed = True
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        self.closed = True
+        if self.close_exc is not None:
+            raise self.close_exc
+
+
+class ObVecJsonTableInsertUnitTest(unittest.TestCase):
+    def _client(self, session):
+        client = ObVecJsonTableClient.__new__(ObVecJsonTableClient)
+        client.user_id = "u"
+        client.admin_id = "0"
+        client.session = lambda: session
+        client._calc_default_value = lambda value: (
+            int(value) if value.isdigit() else value
+        )
+        client.jmetadata = types.SimpleNamespace(
+            meta_cache={
+                "t2": [
+                    {
+                        "jcol_name": "c1",
+                        "jcol_id": 1,
+                        "jcol_type": "INT",
+                        "jcol_nullable": False,
+                        "jcol_has_default": True,
+                        "jcol_default": "10",
+                        "jcol_model": JsonTableInt,
+                    }
+                ]
+            }
+        )
+        return client
+
+    def test_insert_returns_row_count_and_closes_session(self):
+        session = _FakeInsertSession()
+        client = self._client(session)
+        ast = parse_one("INSERT INTO t2 (c1) VALUES (1)", dialect="oceanbase")
+        self.assertEqual(client._handle_jtable_dml_insert(ast), 1)
+        self.assertTrue(session.committed)
+        self.assertTrue(session.closed)
+
+    def test_insert_propagates_exception_that_bypasses_except(self):
+        session = _FakeInsertSession(commit_exc=KeyboardInterrupt())
+        client = self._client(session)
+        ast = parse_one("INSERT INTO t2 (c1) VALUES (1)", dialect="oceanbase")
+        with self.assertRaises(KeyboardInterrupt):
+            client._handle_jtable_dml_insert(ast)
+        self.assertTrue(session.closed)

@@ -796,7 +796,7 @@ class ObVecJsonTableClient(ObVecClient):
             n_new_records = 0
         finally:
             session.close()
-            return n_new_records
+        return n_new_records
 
     def _handle_jtable_dml_update(
         self, ast: Expression, opt_user_id: str | None = None
